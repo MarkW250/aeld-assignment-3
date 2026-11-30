@@ -14,6 +14,16 @@
 #include <fcntl.h>
 #include <pthread.h>
 
+#define PRINT_AND_LOG(level, message, ...)        \
+    do {                                          \
+    printf(message, ##__VA_ARGS__);               \
+    syslog(level, message, ##__VA_ARGS__);        \
+    } while(0);
+
+#define PRINT_AND_LOG_INFO(message, ...)     PRINT_AND_LOG(LOG_INFO, message, ##__VA_ARGS__);
+#define PRINT_AND_LOG_ERROR(message, ...)    PRINT_AND_LOG(LOG_ERR, message, ##__VA_ARGS__);
+#define PRINT_AND_LOG_DEBUG(message, ...)    PRINT_AND_LOG(LOG_DEBUG, message, ##__VA_ARGS__);
+
 
 const char* DATA_CACHE_FILIE = "/var/tmp/aesdsocketdata";
 static volatile sig_atomic_t kill_requested = false;
@@ -141,7 +151,7 @@ int FullPacket_AddData(struct FullPacket* packet, const char* data, int size)
     if(newLineIdx >= 0)
     {
         packet->complete = true;
-        printf("Complete packet received\n");
+        PRINT_AND_LOG_INFO("Complete packet received\n");
     }
 
     return dataToCopy;
@@ -165,7 +175,7 @@ int FullPacket_AppendToFile(struct FullPacket* packet, const char* path)
         const char* errorDescription = strerror(errno);
         if(errorDescription != NULL)
         {
-            printf("Unable to open file: %s\n", errorDescription);
+            PRINT_AND_LOG_INFO("Unable to open file: %s\n", errorDescription);
         }
         return errno;
     }
@@ -176,7 +186,7 @@ int FullPacket_AppendToFile(struct FullPacket* packet, const char* path)
         int written = fwrite(partial->data, 1, partial->length, file);
         if(written != partial->length)
         {
-            printf("Unexpected amount of bytes written. Should be %d, but only %d were written.\n", partial->length, written);
+            PRINT_AND_LOG_INFO("Unexpected amount of bytes written. Should be %d, but only %d were written.\n", partial->length, written);
             fclose(file);
             return -1;
         }
@@ -220,7 +230,7 @@ int send_data_from_file(const char* path, int socketFd)
             int totalBytesSent = 0;
             while(totalBytesSent < bytesRead)
             {
-                printf("Sending: %s\n", buffer);
+                PRINT_AND_LOG_INFO("Sending %ld bytes\n", bytesRead);
                 int bytesSent = send(socketFd, &buffer[totalBytesSent], bytesRead, 0);
                 if(bytesSent < 0)
                 {
@@ -263,13 +273,13 @@ static void* Connection_ThreadEntry(void* arg)
     int connectedFd = connectionInfo->connectedFd;
     connectionInfo->threadReturn = 0;
     
-    printf("Connection thread for connection %d started\n", connectedFd);
+    PRINT_AND_LOG_INFO("Connection thread for connection %d started\n", connectedFd);
 
     packet = FullPacket_New();
     if(packet == NULL)
     {
         connectionInfo->threadReturn = 1;
-        pthread_exit(&connectionInfo->threadReturn);
+        goto cleanup_exit;
     }
 
     bool connected = true;
@@ -280,7 +290,7 @@ static void* Connection_ThreadEntry(void* arg)
         int bytesReceived = recv(connectedFd, buffer, sizeof(buffer), 0);
         if(bytesReceived == 0)
         {
-            printf("Connection closed...\n");
+            PRINT_AND_LOG_INFO("Connection closed...\n");
             connected = false;
         }
         else if(bytesReceived < 0)
@@ -297,14 +307,14 @@ static void* Connection_ThreadEntry(void* arg)
                 printf("Error locking mutex\n");
                 goto cleanup_exit;
             }
-            printf("%d bytes received: %.*s\n", bytesReceived, bytesReceived, buffer);
+            PRINT_AND_LOG_INFO("%d bytes received\n", bytesReceived);
             int offset = 0;
             while(bytesReceived > 0)
             {
                 int dataAdded = FullPacket_AddData(packet, &buffer[offset], bytesReceived);
                 if(dataAdded < 0)
                 {
-                    printf("Error adding data to packet (most likely out of memory)\n");
+                    PRINT_AND_LOG_INFO("Error adding data to packet (most likely out of memory)\n");
                     ret = 1;
                     goto cleanup_exit;
                 }
@@ -316,7 +326,7 @@ static void* Connection_ThreadEntry(void* arg)
                     if(res != 0)
                     {
                         ret = 1;
-                        printf("Error appending to file\n");
+                        PRINT_AND_LOG_INFO("Error appending to file\n");
                         goto cleanup_exit;
                     }
 
@@ -325,7 +335,7 @@ static void* Connection_ThreadEntry(void* arg)
                     if(packet == NULL)
                     {
                         ret = 1;
-                        printf("Unable to create new packet (probably out of memory)\n");
+                        PRINT_AND_LOG_INFO("Unable to create new packet (probably out of memory)\n");
                         goto cleanup_exit;
                     }
 
@@ -334,7 +344,7 @@ static void* Connection_ThreadEntry(void* arg)
                     if(res != 0)
                     {
                         ret = 1;
-                        printf("Unable to send data\n");
+                        PRINT_AND_LOG_INFO("Unable to send data\n");
                         goto cleanup_exit;
                     }
                 }
@@ -355,6 +365,7 @@ static void* Connection_ThreadEntry(void* arg)
     FullPacket_Free(packet);
     connectionInfo->threadReturn = ret;
     pthread_mutex_unlock(fileMutex);
+    close(connectedFd);
     pthread_exit(&connectionInfo->threadReturn);
 }
 
@@ -390,7 +401,7 @@ struct Connection* Connection_RemoveInactive(struct Connection* head)
     while(current != NULL)
     {
         struct Connection* previous = current->previous;
-        if(current->connectedFd == false || current->active == false)
+        if(current->active == false)
         {
             if(newHead == current)
             {
@@ -471,7 +482,7 @@ static void timer_event_handler(union sigval eventInfo)
         return;
     }
 
-    printf("Writing timestamp to file: %s\n", timeStamp);
+    PRINT_AND_LOG_INFO("Writing timestamp to file: %s\n", timeStamp);
 
     if(pthread_mutex_lock(fileMutex) != 0)
     {
@@ -485,7 +496,7 @@ static void timer_event_handler(union sigval eventInfo)
         const char* errorDescription = strerror(errno);
         if(errorDescription != NULL)
         {
-            printf("Unable to open file: %s\n", errorDescription);
+            PRINT_AND_LOG_INFO("Unable to open file: %s\n", errorDescription);
         }
         pthread_mutex_unlock(fileMutex);
         return;
@@ -494,7 +505,7 @@ static void timer_event_handler(union sigval eventInfo)
     int written = fwrite(timeStamp, 1, stringSize, file);
     if(written != stringSize)
     {
-        printf("Unexpected amount of bytes written. Should be %ld, but only %d were written.\n", stringSize, written);
+        PRINT_AND_LOG_INFO("Unexpected amount of bytes written. Should be %ld, but only %d were written.\n", stringSize, written);
     }
     pthread_mutex_unlock(fileMutex);
     fclose(file);
@@ -512,14 +523,14 @@ int main(int argc, char** argv)
     int connectedFd = -1;
     pthread_mutex_t fileMutex;
 
-        syslog(LOG_INFO, "Launching\n");
-    printf("Data cache file path: %s\n", DATA_CACHE_FILIE);
+    syslog(LOG_INFO, "Launching\n");
+    PRINT_AND_LOG_INFO("Data cache file path: %s\n", DATA_CACHE_FILIE);
 
     if(argc > 2)
     {
-        printf("Error: Only one optional parameter supported.\n");
-        printf("Supported options:\n");
-        printf("    -d: Launches the application as a daemon.\n");
+        PRINT_AND_LOG_INFO("Error: Only one optional parameter supported.\n");
+        PRINT_AND_LOG_INFO("Supported options:\n");
+        PRINT_AND_LOG_INFO("    -d: Launches the application as a daemon.\n");
         return 1;
     }
 
@@ -528,9 +539,9 @@ int main(int argc, char** argv)
         char* argument = argv[1];
         if(strcmp("-d", argument) != 0)
         {
-            printf("Error: Uknown option: %s\n", argument);
-            printf("Supported options:\n");
-            printf("    -d: Launches the application as a daemon.\n");
+            PRINT_AND_LOG_INFO("Error: Uknown option: %s\n", argument);
+            PRINT_AND_LOG_INFO("Supported options:\n");
+            PRINT_AND_LOG_INFO("    -d: Launches the application as a daemon.\n");
             return 1;
         }
         else
@@ -544,16 +555,14 @@ int main(int argc, char** argv)
         int pid = fork();
         if(pid < 0)
         {
-            printf("Error creating deamon: %d\n", errno);
+            PRINT_AND_LOG_INFO("Error creating deamon: %d\n", errno);
             programResult = 8;
             goto cleanup_exit;
         }
         else if(pid > 0)
         {
-            printf("Deamon running with PID %d\n", pid);
-            // exit(0);
-            programResult = 0;
-            goto cleanup_exit;
+            PRINT_AND_LOG_INFO("Deamon running with PID %d\n", pid);
+            exit(0);
         }
 
         // PID == 0 from here on; running as child process
@@ -596,13 +605,13 @@ int main(int argc, char** argv)
     res = sigaction(SIGTERM, &action, NULL);
     if(res != 0)
     {
-        printf("Error: Unable to set signal handler: %d\n", errno);
+        PRINT_AND_LOG_INFO("Error: Unable to set signal handler: %d\n", errno);
         return 1;
     }
     res = sigaction(SIGINT, &action, NULL);
     if(res != 0)
     {
-        printf("Error: Unable to set signal handler: %d\n", errno);
+        PRINT_AND_LOG_INFO("Error: Unable to set signal handler: %d\n", errno);
         return 1;
     }
 
@@ -638,15 +647,15 @@ int main(int argc, char** argv)
     res = remove(DATA_CACHE_FILIE);
     if(res == 0)
     {
-        printf("Data cache file detected and deleted to start anew...\n");
+        PRINT_AND_LOG_INFO("Data cache file detected and deleted to start anew...\n");
     }
     else if(errno == ENOENT)
     {
-        printf("Data cache file does not exist yet, do not need to delete...\n");
+        PRINT_AND_LOG_INFO("Data cache file does not exist yet, do not need to delete...\n");
     }
     else
     {
-        printf("Unable to delete or verify data cache file existence: %d", errno);
+        PRINT_AND_LOG_INFO("Unable to delete or verify data cache file existence: %d", errno);
         return errno;
     }
     
@@ -657,7 +666,7 @@ int main(int argc, char** argv)
     res = getaddrinfo(NULL, "9000", &hints, &infoResult);
     if(res != 0 || infoResult == NULL)
     {
-        printf("Error getting address: %d\n", res);
+        PRINT_AND_LOG_INFO("Error getting address: %d\n", res);
         programResult = 1;
         goto cleanup_exit;
     }
@@ -665,7 +674,7 @@ int main(int argc, char** argv)
     int socketFd = socket(infoResult->ai_family, infoResult->ai_socktype, infoResult->ai_protocol);
     if(socketFd < 0)
     {
-        printf("Error getting socket: %d\n", errno);
+        PRINT_AND_LOG_INFO("Error getting socket: %d\n", errno);
         programResult = 2;
         goto cleanup_exit;
     }
@@ -673,7 +682,7 @@ int main(int argc, char** argv)
     res = fcntl(socketFd, F_SETFL, fcntl(socketFd, F_GETFL) | O_NONBLOCK);
     if(res < 0)
     {
-        printf("Error setting socket as non blocking: %d\n", errno);
+        PRINT_AND_LOG_INFO("Error setting socket as non blocking: %d\n", errno);
         programResult = 2;
         goto cleanup_exit;
     }
@@ -682,7 +691,7 @@ int main(int argc, char** argv)
     res = setsockopt(socketFd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
     if(res != 0)
     {
-        printf("Error setting socket option: %d\n", errno);
+        PRINT_AND_LOG_INFO("Error setting socket option: %d\n", errno);
         programResult = 3;
         goto cleanup_exit;
     }
@@ -690,8 +699,16 @@ int main(int argc, char** argv)
     res = bind(socketFd, infoResult->ai_addr, infoResult->ai_addrlen);
     if(res < 0)
     {
-        printf("Error binding socket: %d\n", errno);
+        PRINT_AND_LOG_INFO("Error binding socket: %d\n", errno);
         programResult = 3;
+        goto cleanup_exit;
+    }
+
+    res = listen(socketFd, 10);
+    if(res < 0)
+    {
+        PRINT_AND_LOG_INFO("Error listening: %d\n", errno);
+        programResult = 4;
         goto cleanup_exit;
     }
 
@@ -699,15 +716,8 @@ int main(int argc, char** argv)
 
     while(running)
     {
-        printf("Listening for new connections...\n");
-        res = listen(socketFd, 1);
-        if(res < 0)
-        {
-            printf("Error listening: %d\n", errno);
-            programResult = 4;
-            goto cleanup_exit;
-        }
-        
+        PRINT_AND_LOG_INFO("Listening for new connections...\n");
+
         struct sockaddr_storage connectedAddr;
         socklen_t addrSize = sizeof(connectedAddr);
         bool acceptedConnection = false;
@@ -722,7 +732,7 @@ int main(int argc, char** argv)
                 }
                 else
                 {
-                    printf("Error accepting connection: %d\n", errno);
+                    PRINT_AND_LOG_INFO("Error accepting connection: %d\n", errno);
                 }
                 if(kill_requested)
                 {
@@ -744,13 +754,13 @@ int main(int argc, char** argv)
         inet_ntop(connectedAddr.ss_family,
             get_in_addr((struct sockaddr *)&connectedAddr),
             addrString, sizeof(addrString));
-        printf("Connection established from: %s on connection file %d \n", addrString, connectedFd);
+        PRINT_AND_LOG_INFO("Connection established from: %s on connection file %d \n", addrString, connectedFd);
         syslog(LOG_INFO, "Accepted connection from %s\n", addrString);
 
         connectionHead = Connection_Add(connectionHead, connectedFd, &fileMutex);
         if(connectionHead == NULL)
         {
-            printf("Unable to start connection thread\n");
+            PRINT_AND_LOG_INFO("Unable to start connection thread\n");
             programResult = 5;
             goto cleanup_exit;
         }
@@ -759,9 +769,9 @@ int main(int argc, char** argv)
     }
 
     cleanup_exit:
-    printf("Ending server\n");
+    PRINT_AND_LOG_INFO("Ending server\n");
     freeaddrinfo(infoResult);
-    close(connectedFd);
+    close(socketFd);
     pthread_mutex_destroy(&fileMutex);
     Connection_Cleanup(connectionHead);
 
