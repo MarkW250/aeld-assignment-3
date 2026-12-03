@@ -14,6 +14,10 @@
 #include <fcntl.h>
 #include <pthread.h>
 
+#ifndef USE_AESD_CHAR_DEVICE
+#define USE_AESD_CHAR_DEVICE (1)
+#endif
+
 #define PRINT_AND_LOG(level, message, ...)        \
     do {                                          \
     printf(message, ##__VA_ARGS__);               \
@@ -24,8 +28,12 @@
 #define PRINT_AND_LOG_ERROR(message, ...)    PRINT_AND_LOG(LOG_ERR, message, ##__VA_ARGS__);
 #define PRINT_AND_LOG_DEBUG(message, ...)    PRINT_AND_LOG(LOG_DEBUG, message, ##__VA_ARGS__);
 
-
+#if(USE_AESD_CHAR_DEVICE==1)
+const char* DATA_CACHE_FILIE = "/dev/aesdchar";
+#else
 const char* DATA_CACHE_FILIE = "/var/tmp/aesdsocketdata";
+#endif
+
 static volatile sig_atomic_t kill_requested = false;
 
 
@@ -457,6 +465,7 @@ static void signal_handler(int signal)
     kill_requested = true;
 }
 
+#if(USE_AESD_CHAR_DEVICE!=1)
 static void timer_event_handler(union sigval eventInfo)
 {
     pthread_mutex_t* fileMutex = eventInfo.sival_ptr;
@@ -509,8 +518,8 @@ static void timer_event_handler(union sigval eventInfo)
     }
     pthread_mutex_unlock(fileMutex);
     fclose(file);
-
 }
+#endif
 
 int main(int argc, char** argv)
 {
@@ -621,6 +630,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
+#if(USE_AESD_CHAR_DEVICE!=1)
     // Start and setup timer
     struct sigevent event;
     event.sigev_notify = SIGEV_THREAD;
@@ -658,6 +668,7 @@ int main(int argc, char** argv)
         PRINT_AND_LOG_INFO("Unable to delete or verify data cache file existence: %d", errno);
         return errno;
     }
+#endif
     
     memset(&hints, 0, sizeof(hints));
     hints.ai_flags = AI_PASSIVE;

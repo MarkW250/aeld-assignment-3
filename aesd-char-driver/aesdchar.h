@@ -23,12 +23,19 @@
 #  define PDEBUG(fmt, args...) /* not debugging: nothing */
 #endif
 
+#include <linux/mutex.h>
+#include "aesd-circular-buffer.h"
+
 struct aesd_dev
 {
     /**
      * TODO: Add structure(s) and locks needed to complete assignment requirements
      */
-    struct cdev cdev;     /* Char device structure      */
+    struct mutex mut;                             /* Mutual exclusion for access to data */
+    struct aesd_circular_buffer buffer;           /* Buffer to store intermediate writes (not full commands) */
+    struct aesd_circular_buffer workingBuffer;    /* Buffer to store intermediate writes (not full commands) */
+    size_t intermediateBytesAvailable;            /* Amount of data in the working buffer */
+    struct cdev cdev;                             /* Char device structure      */
 };
 
 

@@ -103,31 +103,72 @@ struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos(struct
 * new start location.
 * Any necessary locking must be handled by the caller
 * Any memory referenced in @param add_entry must be allocated by and/or must have a lifetime managed by the caller.
+* @return If an entry was replaced, the function will return a pointer to the replaced entry's buffer so that the 
+*         user can deallocate it if necessary. Otherwise, NULL is returned.
 */
-void aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const struct aesd_buffer_entry *add_entry)
+const char* aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const struct aesd_buffer_entry *add_entry)
 {
+    const char* replacedEntryBuffer = NULL;
+
    if(buffer == NULL || add_entry == NULL)
    {
-        return;
+        return replacedEntryBuffer;
    }
 
-   // Write into the input offset, even if the buffer is full, we overwrite
-   // the oldest entry
-   buffer->entry[buffer->in_offs] = *add_entry;
-   INCREMENT_OFFS_WITH_ROLLOVER(buffer->in_offs);
-
-   // If it was already full, then increment out offset so that the 
-   // next read gets the "new" oldest entry
+   // Write into the input offset. If the buffer is full, first get the buffer of
+   // the oldest entry to return to the caller, and increment the output offset
+   // to point to the "new" oldest entry
    if(buffer->full == true)
    {
-       INCREMENT_OFFS_WITH_ROLLOVER(buffer->out_offs);
+        replacedEntryBuffer = buffer->entry[buffer->out_offs].buffptr;
+        INCREMENT_OFFS_WITH_ROLLOVER(buffer->out_offs);
    }
+   buffer->entry[buffer->in_offs] = *add_entry;
+   INCREMENT_OFFS_WITH_ROLLOVER(buffer->in_offs);
 
    // If the two offsets are equal after adding an entry, then the buffer is full
    if(buffer->in_offs == buffer->out_offs)
    {
         buffer->full = true;
    }
+
+   return replacedEntryBuffer;
+}
+
+const char* aesd_circular_buffer_pop(struct aesd_circular_buffer *buffer, char* outBuffer, size_t* size)
+{
+    if(buffer == NULL || size == NULL)
+    {
+        return NULL;
+    }
+
+    if(IsBufferEmpty(buffer))
+    {
+        *size = 0;
+        return NULL;
+    }
+
+    struct aesd_buffer_entry* currentEntry = &buffer->entry[buffer->out_offs];
+    if(currentEntry->buffptr == NULL || currentEntry->size == 0)
+    {
+        // Should not have gotten here
+        *size = 0;
+        return NULL;
+    }
+
+    size_t bytesToCopy = currentEntry->size > *size ? *size : currentEntry->size;
+    memcpy(outBuffer, currentEntry->buffptr, bytesToCopy);
+    *size = bytesToCopy;
+
+    // Clear the slot so stale pointers are never freed again (e.g. on module cleanup)
+    const char* poppedBuffer = currentEntry->buffptr;
+    currentEntry->buffptr = NULL;
+    currentEntry->size = 0;
+
+    INCREMENT_OFFS_WITH_ROLLOVER(buffer->out_offs);
+    buffer->full = false;
+
+    return poppedBuffer;
 }
 
 /**

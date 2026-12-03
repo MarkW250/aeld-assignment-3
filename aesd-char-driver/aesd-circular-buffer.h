@@ -54,7 +54,18 @@ struct aesd_circular_buffer
 extern struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos(struct aesd_circular_buffer *buffer,
             size_t char_offset, size_t *entry_offset_byte_rtn );
 
-extern void aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const struct aesd_buffer_entry *add_entry);
+extern const char* aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const struct aesd_buffer_entry *add_entry);
+
+/**
+ * Copies the data from the oldest entry and increments the output index to the next entry
+ * @param buffer Buffer to pop from
+ * @param outBuffer The output buffer to copy the data of the oldest entry into
+ * @param size Dual use pointer. It shall point to the size of the output buffer, and will
+ *             be populated with the amount of data written
+ * @return The pointer to the data of the entry that was popped, such that the caller can 
+ *         free its memory. Returns NULL if there is no more entries to fetch
+ */
+extern const char* aesd_circular_buffer_pop(struct aesd_circular_buffer *buffer, char* outBuffer, size_t* size);
 
 extern void aesd_circular_buffer_init(struct aesd_circular_buffer *buffer);
 

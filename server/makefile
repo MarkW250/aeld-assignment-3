@@ -2,8 +2,11 @@
 APP = "aesdsocket"
 CC ?= $(CROSS_COMPILE)gcc
 
-CFLAGS ?= -Wall -Werror -g
+USE_AESD_CHAR_DEVICE ?= 1
+
+CFLAGS ?= -Wall -Werror -g -DUSE_AESD_CHAR_DEVICE=$(USE_AESD_CHAR_DEVICE)
 LDFLAGS ?=
+
 
 all: $(APP)
 
