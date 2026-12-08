@@ -18,6 +18,7 @@
 #include <linux/cdev.h>
 #include <linux/fs.h> // file_operations
 #include "aesdchar.h"
+#include "aesd_ioctl.h"
 #include "aesd-circular-buffer.h"
 int aesd_major =   0; // use dynamic major
 int aesd_minor =   0;
@@ -49,9 +50,6 @@ static ssize_t aesd_read(struct file *filp, char __user *buf, size_t count,
     struct aesd_dev* dev = filp->private_data;
     PDEBUG("read %zu bytes with offset %lld\n",count,*f_pos);
 
-    /**
-     * TODO: handle read
-     */
     int result = mutex_lock_interruptible(&dev->mut);
     if(result)
     {
@@ -72,6 +70,7 @@ static ssize_t aesd_read(struct file *filp, char __user *buf, size_t count,
             {
                 bytesToCopy = count;
             }
+            PDEBUG("copying %zu bytes to user buffer\n",bytesToCopy);
             int bytesNotCopied = copy_to_user(buf, &entry->buffptr[offsetIntoEntry], bytesToCopy);
             retval = bytesToCopy - bytesNotCopied;
         }
@@ -171,7 +170,7 @@ static ssize_t aesd_write(struct file *filp, const char __user *buf, size_t coun
             while(dev->intermediateBytesAvailable > 0)
             {
                 size_t size = dev->intermediateBytesAvailable;
-                char* oldData = aesd_circular_buffer_pop(&dev->workingBuffer, &newData[entryOffset], &size);
+                const char* oldData = aesd_circular_buffer_pop(&dev->workingBuffer, &newData[entryOffset], &size);
                 dev->intermediateBytesAvailable -= size;
                 kfree(oldData);
                 entryOffset += size;
@@ -213,7 +212,7 @@ static ssize_t aesd_write(struct file *filp, const char __user *buf, size_t coun
 
 
         // Add the new entry to the necessary buffer
-        char* replacedBuffer = aesd_circular_buffer_add_entry(bufferToAdd, &newEntry);
+        const char* replacedBuffer = aesd_circular_buffer_add_entry(bufferToAdd, &newEntry);
         if(replacedBuffer != NULL)
         {
             kfree(replacedBuffer);
@@ -231,12 +230,137 @@ static ssize_t aesd_write(struct file *filp, const char __user *buf, size_t coun
     }
     return retval;
 }
+
+static loff_t aesd_lseek(struct file *file, loff_t offset, int whence)
+{
+    struct aesd_dev* dev = file->private_data;
+    bool mutex_locked = false;
+    loff_t newOffset = 0; 
+    
+    int result = mutex_lock_interruptible(&dev->mut);
+    if(result)
+    {
+        newOffset = -EINTR;
+        goto exit_cleanup;
+    }
+    mutex_locked = true;
+
+    int bufferSize = aesd_circular_buffer_size(&dev->buffer);
+
+    switch(whence)
+    {
+
+        case SEEK_SET:
+        {
+            newOffset = offset;
+            break;
+        }
+
+        case SEEK_CUR:
+        {
+            newOffset = file->f_pos + offset;
+            break;
+        }
+
+        case SEEK_END:
+        {
+            newOffset = bufferSize + offset;
+            break;
+        }
+
+        default:
+        {
+            newOffset = -EINVAL;
+            goto exit_cleanup;
+            break;
+        }
+    }
+
+    if(newOffset < 0 || newOffset > bufferSize)
+    {
+        newOffset = -EINVAL;
+        goto exit_cleanup;
+    }
+
+    file->f_pos = newOffset;
+
+    exit_cleanup:
+    if(mutex_locked)
+    {
+        mutex_unlock(&dev->mut);
+    }
+
+    return newOffset;
+}
+
+static long aesd_ioctl(struct file *file, unsigned int ioctl_command, unsigned long arg)
+{
+    long retVal = -EINVAL;
+    struct aesd_seekto* commandDataUser = (struct aesd_seekto*)arg;
+    struct aesd_seekto commandData;
+    struct aesd_dev* dev = file->private_data;
+    bool mutex_locked = false;
+
+    PDEBUG("ioctl command 0x%08X\n",ioctl_command);
+
+    int result = mutex_lock_interruptible(&dev->mut);
+    if(result)
+    {
+        retVal = -EINTR;
+        goto exit_cleanup;
+    }
+    mutex_locked = true;
+
+    switch (ioctl_command)
+    {
+        case AESDCHAR_IOCSEEKTO:
+        {
+            int notCopied = copy_from_user(&commandData, commandDataUser, sizeof(struct aesd_seekto));
+            if(notCopied > 0)
+            {
+                retVal = -EFAULT;
+                goto exit_cleanup;
+            }
+            uint32_t cmdIndex = commandData.write_cmd;
+            uint32_t cmdOffset = commandData.write_cmd_offset;
+            PDEBUG("received AESDCHAR_IOCSEEKTO with write_cmd: %d, write_cmd_offset: %d \n",cmdIndex, cmdOffset);
+            int position = aesd_circular_buffer_find_fpos_for_entry(&dev->buffer, cmdIndex, cmdOffset);
+            PDEBUG("Calculated position in file: %d\n", position);
+            if(position < 0)
+            {
+                retVal = -EINTR;
+                goto exit_cleanup;
+            }
+            file->f_pos = position;
+            retVal = 0;
+            break;
+        }
+
+        default:
+        {
+            retVal = -ENOTSUPP;
+            goto exit_cleanup;
+            break;
+        }
+    }
+
+    exit_cleanup:
+    if(mutex_locked)
+    {
+        mutex_unlock(&dev->mut);
+    }
+
+    return retVal;
+}
+
 struct file_operations aesd_fops = {
     .owner =    THIS_MODULE,
     .read =     aesd_read,
     .write =    aesd_write,
     .open =     aesd_open,
     .release =  aesd_release,
+    .llseek =  aesd_lseek,
+    .unlocked_ioctl = aesd_ioctl,
 };
 
 static int aesd_setup_cdev(struct aesd_dev *dev)

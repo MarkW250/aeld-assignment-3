@@ -57,7 +57,7 @@ extern struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos
 extern const char* aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const struct aesd_buffer_entry *add_entry);
 
 /**
- * Copies the data from the oldest entry and increments the output index to the next entry
+ * @brief Copies the data from the oldest entry and increments the output index to the next entry
  * @param buffer Buffer to pop from
  * @param outBuffer The output buffer to copy the data of the oldest entry into
  * @param size Dual use pointer. It shall point to the size of the output buffer, and will
@@ -66,6 +66,22 @@ extern const char* aesd_circular_buffer_add_entry(struct aesd_circular_buffer *b
  *         free its memory. Returns NULL if there is no more entries to fetch
  */
 extern const char* aesd_circular_buffer_pop(struct aesd_circular_buffer *buffer, char* outBuffer, size_t* size);
+
+/**
+ * @brief Gets size in bytes of all currently written commands (excluding any incomplete commands)
+ * @param buffer Buffer to get size of
+ * @return Size of all data in the buffer
+ */
+extern int aesd_circular_buffer_size(struct aesd_circular_buffer *buffer);
+
+/**
+ * @brief Returns the file position for the offset into a specified entry index
+ * @param buffer Buffer to get file position of
+ * @param entryIndex Entry index to get the position in
+ * @param offsetInEntry Offset into the entry to get the file position of
+ * @return -1 if the specified offset in the specified entry is out of bounds of the buffer, otherwise the file position
+ */
+extern int aesd_circular_buffer_find_fpos_for_entry(struct aesd_circular_buffer *buffer, uint32_t entryIndex, uint32_t offsetInEntry);
 
 extern void aesd_circular_buffer_init(struct aesd_circular_buffer *buffer);
 

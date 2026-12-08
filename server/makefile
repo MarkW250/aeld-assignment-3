@@ -5,6 +5,7 @@ CC ?= $(CROSS_COMPILE)gcc
 USE_AESD_CHAR_DEVICE ?= 1
 
 CFLAGS ?= -Wall -Werror -g -DUSE_AESD_CHAR_DEVICE=$(USE_AESD_CHAR_DEVICE)
+CFLAGS += -I../aesd-char-driver
 LDFLAGS ?=
 
 

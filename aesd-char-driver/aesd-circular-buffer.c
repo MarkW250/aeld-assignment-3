@@ -171,6 +171,79 @@ const char* aesd_circular_buffer_pop(struct aesd_circular_buffer *buffer, char* 
     return poppedBuffer;
 }
 
+int aesd_circular_buffer_size(struct aesd_circular_buffer *buffer)
+{
+    int size = 0;
+    struct aesd_buffer_entry* entry;
+    uint8_t index;
+
+    AESD_CIRCULAR_BUFFER_FOREACH(entry,buffer,index) {
+        if(entry->buffptr != NULL)
+        {
+            size += entry->size;
+        }
+    }
+
+    return size;
+}
+
+int aesd_circular_buffer_find_fpos_for_entry(struct aesd_circular_buffer *buffer, uint32_t entryIndex, uint32_t offsetInEntry)
+{
+    // Starting from current output entry (which will have index 0), go to the entry
+    // with index entryIndex (while keeping track of all the bytes "skipped over"
+    // in the other entries), and then add the offsetInEntry, making sure we all
+    // always in bounds of the buffer and the selected entry. Return -1 if it was
+    // out of bounds
+
+    if(buffer == NULL)
+    {
+        return -1;
+    }
+
+    if(IsBufferEmpty(buffer))
+    {
+        return -1;
+    }
+
+    if(entryIndex >= AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED)
+    {
+        return -1;
+    }
+
+    uint32_t currentIndex = 0;
+    uint32_t offsetInArray = buffer->out_offs;
+    struct aesd_buffer_entry* currentEntry = &buffer->entry[offsetInArray];
+    int filePos = 0;
+    while(currentIndex != entryIndex)
+    {
+        if((currentEntry->buffptr == NULL) || (currentEntry->size == 0))
+        {
+            // Should never get here, but just in case...
+            return -1;
+        }
+
+        filePos += currentEntry->size;
+        currentIndex++;
+        INCREMENT_OFFS_WITH_ROLLOVER(offsetInArray);
+        currentEntry = &buffer->entry[offsetInArray];
+    }
+
+    if((currentEntry->buffptr == NULL) || (currentEntry->size == 0))
+    {
+        // Again, should never get here, but just in case...
+        return -1;
+    }
+
+    if(offsetInEntry >= currentEntry->size)
+    {
+        return -1;
+    }
+
+    filePos += offsetInEntry;
+
+    return filePos;
+}
+
 /**
 * Initializes the circular buffer described by @param buffer to an empty struct
 */

@@ -18,6 +18,11 @@
 #define USE_AESD_CHAR_DEVICE (1)
 #endif
 
+#if(USE_AESD_CHAR_DEVICE==1)
+#include <sys/ioctl.h>
+#include "aesd_ioctl.h"
+#endif
+
 #define PRINT_AND_LOG(level, message, ...)        \
     do {                                          \
     printf(message, ##__VA_ARGS__);               \
@@ -29,13 +34,21 @@
 #define PRINT_AND_LOG_DEBUG(message, ...)    PRINT_AND_LOG(LOG_DEBUG, message, ##__VA_ARGS__);
 
 #if(USE_AESD_CHAR_DEVICE==1)
-const char* DATA_CACHE_FILIE = "/dev/aesdchar";
+const char* DATA_CACHE_FILE = "/dev/aesdchar";
 #else
-const char* DATA_CACHE_FILIE = "/var/tmp/aesdsocketdata";
+const char* DATA_CACHE_FILE = "/var/tmp/aesdsocketdata";
 #endif
 
 static volatile sig_atomic_t kill_requested = false;
 
+static inline bool isDigit(char c)
+{
+    if(c >= '0' && c <= '9')
+    {
+        return true;
+    }
+    return false;
+}
 
 /*** PACKET HANDLING ***/
 struct PartialPacket
@@ -165,7 +178,7 @@ int FullPacket_AddData(struct FullPacket* packet, const char* data, int size)
     return dataToCopy;
 }
 
-int FullPacket_AppendToFile(struct FullPacket* packet, const char* path)
+int FullPacket_AppendToFile(struct FullPacket* packet, FILE* file)
 {
     if(packet == NULL)
     {
@@ -177,44 +190,149 @@ int FullPacket_AppendToFile(struct FullPacket* packet, const char* path)
         return -1;
     }
 
-    FILE* file = fopen(path, "a");
-    if(file == NULL)
+    struct PartialPacket* partial = NULL;
+
+#if(USE_AESD_CHAR_DEVICE==1)
+    const char* SPECIAL_COMMAND_TEXT_PREFIX = "AESDCHAR_IOCSEEKTO:";
+    const int SPECIAL_COMMAND_TEXT_LENGTH = strlen(SPECIAL_COMMAND_TEXT_PREFIX);
+
+    // First check if the prefix for the command is there
+    size_t offsetInPartial = 0;
+    bool isCommand = true;
+    partial = packet->firstPacket;
+    for(int i = 0; i < SPECIAL_COMMAND_TEXT_LENGTH; i++)
     {
-        const char* errorDescription = strerror(errno);
-        if(errorDescription != NULL)
+        if(offsetInPartial >= partial->length)
         {
-            PRINT_AND_LOG_INFO("Unable to open file: %s\n", errorDescription);
+            partial = partial->next;
+            offsetInPartial = 0;
+            if((partial == NULL) || (partial->data == NULL) || (partial->length == 0))
+            {
+                isCommand = false;
+                break;
+            }
         }
-        return errno;
+
+        if(partial->data[offsetInPartial] != SPECIAL_COMMAND_TEXT_PREFIX[i])
+        {
+            isCommand = false;
+            break;
+        }
+
+        offsetInPartial++;
     }
 
-    struct PartialPacket* partial = packet->firstPacket;
+    PRINT_AND_LOG_INFO("isCommand: %d\n", isCommand);
+
+    // Next check if the next two comma separated fields are numbers
+    if(isCommand == true)
+    {
+        int countedNumbers = 0;
+        int numbers[2];
+        for(int i = 0; i < 2; i++){numbers[i] = -1;}
+        int digitMultiplier = 1;
+        bool reachedEndOfCommand = false;
+        while((countedNumbers < 2) && (reachedEndOfCommand == false))
+        {
+            if(offsetInPartial >= partial->length)
+            {
+                partial = partial->next;
+                offsetInPartial = 0;
+                if((partial == NULL) || (partial->data == NULL) || (partial->length == 0))
+                {
+                    break;
+                }
+            }
+
+            if(partial->data[offsetInPartial] == '\n')
+            {
+                if(numbers[countedNumbers] != -1)
+                {
+                    countedNumbers++;
+                }
+                reachedEndOfCommand = true;
+            }
+            else if(partial->data[offsetInPartial] == ',')
+            {
+                if(numbers[countedNumbers] == -1)
+                {
+                    reachedEndOfCommand = true;
+                }
+                else
+                {
+                    countedNumbers++;
+                    digitMultiplier = 1;
+                }
+            }
+            else if(isDigit(partial->data[offsetInPartial]) == false)
+            {
+                reachedEndOfCommand = true;
+            }
+            else
+            {
+                if(numbers[countedNumbers] == -1)
+                {
+                    numbers[countedNumbers] = 0;
+                }
+                int digit = partial->data[offsetInPartial] - '0';
+                numbers[countedNumbers] += digit * digitMultiplier;
+                digitMultiplier = digitMultiplier * 10;
+            }
+
+            offsetInPartial++;
+        }
+
+        if(countedNumbers == 2)
+        {
+            bool numbersAreLegit = true;
+            for(int i = 0; i < 2; i++)
+            {
+                if(numbers[i] == -1)
+                {
+                    numbersAreLegit = false;
+                }
+            }
+
+            if(numbersAreLegit)
+            {
+                struct aesd_seekto commandData;
+                commandData.write_cmd = numbers[0];
+                commandData.write_cmd_offset = numbers[1];
+
+                int fd = fileno(file);
+                int ioctl_ret = ioctl(fd, AESDCHAR_IOCSEEKTO, &commandData);
+                if(ioctl_ret != 0)
+                {
+                    return -1;
+                }
+
+                return 0;
+            }
+        }
+    }
+#endif
+
+    partial = packet->firstPacket;
     while(partial != NULL)
     {
         int written = fwrite(partial->data, 1, partial->length, file);
+        PRINT_AND_LOG_INFO("Bytes written: %d\n", written);
         if(written != partial->length)
         {
             PRINT_AND_LOG_INFO("Unexpected amount of bytes written. Should be %d, but only %d were written.\n", partial->length, written);
-            fclose(file);
             return -1;
         }
+        fflush(file);
         partial = partial->next;
     }
 
-    fclose(file);
     return 0;
 }
 
 /*** CONNECTION HANDLING ***/
 
-int send_data_from_file(const char* path, int socketFd)
+int send_data_from_file(FILE* file, int socketFd)
 {
-    FILE* file = fopen(path, "r");
-    if(file == NULL)
-    {
-        return errno;
-    }
-
     char buffer[10000];
     bool eof = false;
 
@@ -242,7 +360,6 @@ int send_data_from_file(const char* path, int socketFd)
                 int bytesSent = send(socketFd, &buffer[totalBytesSent], bytesRead, 0);
                 if(bytesSent < 0)
                 {
-                    fclose(file);
                     return errno;
                 }
                 totalBytesSent += bytesSent;
@@ -250,7 +367,6 @@ int send_data_from_file(const char* path, int socketFd)
         }
     }
 
-    fclose(file);
     return 0;
 }
 
@@ -270,6 +386,7 @@ static void* Connection_ThreadEntry(void* arg)
     struct FullPacket* packet = NULL;
     int ret = 0;
     int res = 0;
+    FILE* file = NULL;
     
     
     if(connectionInfo == NULL)
@@ -287,6 +404,18 @@ static void* Connection_ThreadEntry(void* arg)
     if(packet == NULL)
     {
         connectionInfo->threadReturn = 1;
+        goto cleanup_exit;
+    }
+
+    file = fopen(DATA_CACHE_FILE, "w+");
+    if(file == NULL)
+    {
+        const char* errorDescription = strerror(errno);
+        if(errorDescription != NULL)
+        {
+            PRINT_AND_LOG_INFO("Unable to open file: %s\n", errorDescription);
+        }
+        ret = errno;
         goto cleanup_exit;
     }
 
@@ -330,7 +459,7 @@ static void* Connection_ThreadEntry(void* arg)
                 if(packet->complete == true)
                 {
                     // Dump to file and start with a new packet
-                    res = FullPacket_AppendToFile(packet, DATA_CACHE_FILIE);
+                    res = FullPacket_AppendToFile(packet, file);
                     if(res != 0)
                     {
                         ret = 1;
@@ -348,7 +477,7 @@ static void* Connection_ThreadEntry(void* arg)
                     }
 
                     // Send data back
-                    res = send_data_from_file(DATA_CACHE_FILIE, connectedFd);
+                    res = send_data_from_file(file, connectedFd);
                     if(res != 0)
                     {
                         ret = 1;
@@ -369,6 +498,10 @@ static void* Connection_ThreadEntry(void* arg)
     }
 
     cleanup_exit:
+    if(file)
+    {
+        fclose(file);
+    }
     connectionInfo->active = false;
     FullPacket_Free(packet);
     connectionInfo->threadReturn = ret;
@@ -499,7 +632,7 @@ static void timer_event_handler(union sigval eventInfo)
         return;
     }
 
-    FILE* file = fopen(DATA_CACHE_FILIE, "a");
+    FILE* file = fopen(DATA_CACHE_FILE, "a");
     if(file == NULL)
     {
         const char* errorDescription = strerror(errno);
@@ -533,7 +666,7 @@ int main(int argc, char** argv)
     pthread_mutex_t fileMutex;
 
     syslog(LOG_INFO, "Launching\n");
-    PRINT_AND_LOG_INFO("Data cache file path: %s\n", DATA_CACHE_FILIE);
+    PRINT_AND_LOG_INFO("Data cache file path: %s\n", DATA_CACHE_FILE);
 
     if(argc > 2)
     {
@@ -654,7 +787,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    res = remove(DATA_CACHE_FILIE);
+    res = remove(DATA_CACHE_FILE);
     if(res == 0)
     {
         PRINT_AND_LOG_INFO("Data cache file detected and deleted to start anew...\n");
